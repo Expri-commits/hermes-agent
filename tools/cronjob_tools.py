@@ -1070,6 +1070,29 @@ def _resolve_job_or_error(job_id: str):
     return job, None
 
 
+_CRON_SESSION_CREATE_BLOCKED = (
+    "Blocked: creating cron jobs from inside a cron run is not allowed (loop prevention). "
+    "Ask the owner to add the job from an interactive session."
+)
+
+
+def _cron_session_may_not_schedule() -> bool:
+    """A cron-spawned session reached this function through the CLI (``hermes cron add``) rather
+    than the model tool, which ``_resolve_cron_disabled_toolsets`` withholds from cron runs. A cron
+    run stamps ``HERMES_CRON_SESSION`` on its subprocesses, so the same switch and the same rule
+    apply here: no ``create`` unless ``cron.allow_agent_scheduling`` is set."""
+    from gateway.session_context import get_session_env
+    from hermes_cli.config import load_config
+    from utils import is_truthy_value
+    if not is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")):
+        return False
+    try:
+        cron_cfg = (load_config() or {}).get("cron") or {}
+        return not cron_cfg.get("allow_agent_scheduling")
+    except Exception:
+        return True  # unattended run and the switch is unreadable: fail closed
+
+
 def cronjob(
     action: str,
     job_id: Optional[str] = None,
@@ -1109,6 +1132,8 @@ def cronjob(
     a = dict(locals())
     try:
         normalized = (action or "").strip().lower()
+        if normalized == "create" and _cron_session_may_not_schedule():
+            return tool_error(_CRON_SESSION_CREATE_BLOCKED, success=False)
         handler = _JOBLESS_ACTIONS.get(normalized)
         if handler is not None:
             return handler(a)
